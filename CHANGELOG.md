@@ -16,6 +16,10 @@ OR
 
 Changelog
 =========
+## 0.2.1 - 2026-12-26
+
+- Improve syntax highlighting contrast on the blue editor background, especially for imports, classes and decorators.
+
 ## 0.2.0 - 2026-12-26
 
 - Start directly in the editor with syntax highlighting, smart indentation, Ctrl+Space completion and F1 help.

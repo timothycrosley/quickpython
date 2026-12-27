@@ -294,3 +294,28 @@ def test_clean_imports_no_change():
     cli.clean_imports()
     assert cli.code.text == "import sys\nprint(sys.version)\n"
     assert "No unused imports" in cli.immediate.text
+
+
+def test_syntax_contrast_on_blue_background():
+    def luminance(rgb):
+        channels = [int(rgb[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+    cli.code.text = (
+        "from data import datetime\n"
+        "@dataclass\n"
+        "class Session:\n"
+        "    recorded: datetime\n"
+        "    activity: str = 'coding'\n"
+        "    minutes: int = 30  # duration\n"
+        "    def seconds(self):\n"
+        "        return self.minutes * 60\n"
+    )
+    lex = cli.code.lexer.lex_document(cli.code.document)
+    for row in range(cli.code.document.line_count):
+        for style, token in lex(row):
+            if token.strip():
+                attrs = cli.app.renderer.style.get_attrs_for_style_str(style)
+                ratio = (luminance(attrs.color) + 0.05) / (luminance(attrs.bgcolor) + 0.05)
+                assert ratio >= 4.5, (token, style, ratio)

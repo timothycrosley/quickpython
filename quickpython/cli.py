@@ -82,9 +82,13 @@ Exit the assistant to return to QuickPython."""
 
 style = Style.from_dict(
     {
+        "pygments": "#ffffff",
+        "pygments.name.namespace": "#55ffff",
+        "pygments.name.class": "#55ffff",
+        "pygments.name.decorator": "#ff99ff",
         "pygments.keyword": "#ffff55",
         "pygments.name.builtin": "#55ffff",
-        "pygments.name.function": "#ffffff",
+        "pygments.name.function": "#55ffff",
         "pygments.literal.string": "#55ff55",
         "pygments.literal.number": "#ff99ff",
         "pygments.comment": "#88ccff italic",
@@ -1016,6 +1020,8 @@ app: Application = Application(
     full_screen=True,
     mouse_support=True,
     style=style,
+    # The default Pygments theme assumes a light background.
+    include_default_pygments_style=False,
     enable_page_navigation_bindings=True,
 )
 
