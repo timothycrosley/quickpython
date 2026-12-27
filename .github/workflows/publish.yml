@@ -1,0 +1,56 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a release commit on main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build source and wheel
+        run: |
+          python -m pip install build pytest
+          python -m build
+      - name: Verify version and test the installed wheel
+        run: |
+          python -m pip install dist/*.whl
+          python -I - <<'PY'
+          import os
+          from importlib.metadata import version
+          import quickpython
+          assert version("quickpython") == quickpython.__version__ == os.environ["GITHUB_REF_NAME"][1:]
+          PY
+          python -I -m pytest --import-mode=importlib tests/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/quickpython/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
