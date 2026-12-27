@@ -12,7 +12,7 @@ def beep():
 def cls():
     """Clears the screen."""
     if platform.system().lower() == "windows":
-        run("cls")
+        run(["cmd.exe", "/d", "/c", "cls"])
     else:
         run("clear")
 

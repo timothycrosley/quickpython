@@ -1,8 +1,11 @@
 import asyncio
 import builtins
-import dataclasses
+import keyword
 import os
 import pydoc
+import re
+import shutil
+import subprocess
 import sys
 import types
 from asyncio import Future, ensure_future
@@ -11,12 +14,13 @@ from functools import partial
 from pathlib import Path
 from typing import Optional
 
-import black
-import isort
 from prompt_toolkit import Application
-from prompt_toolkit.completion import PathCompleter
+from prompt_toolkit.application import in_terminal
+from prompt_toolkit.completion import PathCompleter, WordCompleter
+from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import AnyFormattedText, Template
+from prompt_toolkit.key_binding.bindings.focus import focus_next, focus_previous
 from prompt_toolkit.key_binding.key_bindings import KeyBindings
 from prompt_toolkit.layout.containers import (
     AnyContainer,
@@ -31,14 +35,17 @@ from prompt_toolkit.layout.containers import (
 from prompt_toolkit.layout.dimension import AnyDimension, Dimension
 from prompt_toolkit.layout.layout import Layout
 from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.output.color_depth import ColorDepth
+from prompt_toolkit.lexers import PygmentsLexer
 from prompt_toolkit.search import start_search
-from prompt_toolkit.shortcuts import clear, message_dialog
+from prompt_toolkit.shortcuts import clear
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Dialog, MenuContainer, MenuItem, SearchToolbar, TextArea
 from prompt_toolkit.widgets.base import Border, Button, Label
+from pygments.lexers.python import PythonLexer
 
-from quickpython import __version__, extensions  # noqa
+from quickpython import __version__
+from quickpython.formatting import format_python, remove_unused_imports
+from quickpython.runner import run_source
 
 ABOUT_MESSAGE = f"""QuickPython version {__version__}
 
@@ -50,28 +57,38 @@ A productive parody.
 Made in Seattle.
 """
 
-BLACK_ALLOWED_MODE_KEYS = {field.name for field in dataclasses.fields(black.FileMode)}
-
 kb = KeyBindings()
-eb = KeyBindings()
 current_file: Optional[Path] = None
+saved_text = ""
+ASSISTANTS = {
+    "ChatGPT (Codex)": "codex",
+    "Claude Code": "claude",
+    "Antigravity": "agy",
+    "Qwen Code": "qwen",
+}
+HELP = """Esc        Browse menus and examples
+Ctrl+O     Open a file
+Ctrl+S     Save (formats Python)
+Ctrl+F/G   Find / go to line
+Ctrl+Z     Undo
+Ctrl+Space Complete a name or keyword
+F5         Run the current text, even before saving
+F6         Launch an assistant in the project folder
+Ctrl+Q     Quit
 
-default_isort_config = isort.Config(settings_path=os.getcwd())
-if default_isort_config == isort.settings.DEFAULT_CONFIG:
-    default_isort_config = isort.Config(profile="black", float_to_top=True)
+Save first so assistants can see your edits.
+Exit the assistant to return to QuickPython."""
 
-default_black_config_file = black.find_pyproject_toml((os.getcwd(),))
-if default_black_config_file:
-    default_black_config = black.parse_pyproject_toml(default_black_config_file)
-else:
-    default_black_config = {}
 
-isort_config: isort.Config = default_isort_config
-black_config: dict = default_black_config
-
-code_frame_style = Style.from_dict({"frame.label": "bg:#AAAAAA fg:#0000aa"})
 style = Style.from_dict(
     {
+        "pygments.keyword": "#ffff55",
+        "pygments.name.builtin": "#55ffff",
+        "pygments.name.function": "#ffffff",
+        "pygments.literal.string": "#55ff55",
+        "pygments.literal.number": "#ff99ff",
+        "pygments.comment": "#88ccff italic",
+        "button.focused": "bg:#0000aa #ffffff reverse",
         "menu-bar": "bg:#aaaaaa black bold",
         "menu-bar.selected-item": "bg:black #aaaaaa bold",
         "menu": "bg:#aaaaaa black bold",
@@ -91,21 +108,33 @@ style = Style.from_dict(
 )
 
 
-@kb.add("escape")
+@kb.add("escape", eager=True)
 def _(event):
     """Focus the menu"""
-    if event.app.layout.has_focus(root_container.window):
+    if code.buffer.complete_state:
+        code.buffer.cancel_completion()
+    elif event.app.layout.has_focus(root_container.window):
         event.app.layout.focus(code)
     else:
         event.app.layout.focus(root_container.window)
 
 
-def format_code(contents: str) -> str:
-    return black_format_code(isort_format_code(contents))
+def format_code(contents, filename=None, **options):
+    target = filename or current_file or Path.cwd() / "untitled.py"
+    return format_python(contents, target, **options)
 
 
-def isort_format_code(contents: str) -> str:
-    return isort.code(contents, config=isort_config)
+def dialog_keys(future):
+    bindings = KeyBindings()
+    bindings.add("up")(focus_previous)
+    bindings.add("down")(focus_next)
+
+    @bindings.add("escape", eager=True)
+    def cancel(event):
+        if not future.done():
+            future.set_result(None)
+
+    return bindings
 
 
 class TextInputDialog:
@@ -113,8 +142,7 @@ class TextInputDialog:
         self.future = Future()
 
         def accept_text(buf):
-            app.layout.focus(ok_button)
-            buf.complete_state = None
+            accept()
             return True
 
         def accept():
@@ -135,7 +163,9 @@ class TextInputDialog:
 
         self.dialog = Dialog(
             title=title,
-            body=HSplit([Label(text=label_text), self.text_area]),
+            body=HSplit(
+                [Label(text=label_text), self.text_area], key_bindings=dialog_keys(self.future)
+            ),
             buttons=[ok_button, cancel_button],
             width=Dimension(preferred=80),
             modal=True,
@@ -145,20 +175,19 @@ class TextInputDialog:
         return self.dialog
 
 
-class MessageDialog:
-    def __init__(self, title, text):
+class ChoiceDialog:
+    def __init__(self, title, text, choices=("OK",)):
         self.future = Future()
-
-        def set_done():
-            self.future.set_result(None)
-
-        ok_button = Button(text="OK", handler=(lambda: set_done()))
-
+        buttons = [
+            Button(text=name, width=22, handler=partial(self.future.set_result, name))
+            for name in choices
+        ]
         self.dialog = Dialog(
             title=title,
-            body=HSplit([Label(text=text)]),
-            buttons=[ok_button],
-            width=Dimension(preferred=80),
+            body=HSplit(
+                [Label(text=text), *buttons], padding=1, key_bindings=dialog_keys(self.future)
+            ),
+            width=Dimension(preferred=68),
             modal=True,
         )
 
@@ -167,126 +196,78 @@ class MessageDialog:
 
 
 async def show_dialog_as_float(dialog):
-    " Coroutine. "
     float_ = Float(content=dialog)
     root_container.floats.insert(0, float_)
 
     focused_before = app.layout.current_window
     app.layout.focus(dialog)
-    result = await dialog.future
-    app.layout.focus(focused_before)
-
-    if float_ in root_container.floats:
+    app.invalidate()
+    try:
+        return await dialog.future
+    finally:
+        app.layout.focus(focused_before)
         root_container.floats.remove(float_)
+        app.invalidate()
 
-    return result
+
+def feedback(text):
+    immediate.text = text
+    app.invalidate()
+
+
+def dirty():
+    return code.text != saved_text
+
+
+async def confirm(message, action):
+    dialog = ChoiceDialog("QuickPython", message, ("Cancel", action))
+    return await show_dialog_as_float(dialog) == action
+
+
+def load_document(path, text):
+    global current_file, saved_text
+    current_file = path
+    saved_text = text
+    code.buffer.reset(Document(text, 0))
+    app.layout.focus(code)
+    feedback(f"Opened {path}" if path else "Ready. Press F1 for shortcuts or Esc for examples.")
+
+
+async def can_discard():
+    return not dirty() or await confirm("Discard unsaved edits?", "Discard")
 
 
 @kb.add("c-o")
 def open_file(event=None):
     async def coroutine():
-        global current_file
-        global isort_config
-        global black_config
-
-        open_dialog = TextInputDialog(
-            title="Open file",
-            label_text="Enter the path of a file:",
-            completer=PathCompleter(),
+        filename = await show_dialog_as_float(
+            TextInputDialog("Open file", "File path", PathCompleter(expanduser=True))
         )
-
-        filename = await show_dialog_as_float(open_dialog)
-
-        if filename is not None:
-            current_file = Path(filename).resolve()
-            isort_config = isort.Config(settings_path=current_file.parent)
-            black_config_file = black.find_pyproject_toml((str(current_file),))
-            if black_config_file:
-                black_config = black.parse_pyproject_toml(black_config_file)
-            else:
-                black_config = {}
-
+        if filename and await can_discard():
             try:
-                with open(current_file, "r", encoding="utf8") as new_file_conent:
-                    code.buffer.text = new_file_conent.read()
-                    open_file_frame.title = current_file.name
-                feedback(f"Successfully opened {current_file}")
-            except IOError as error:
-                feedback(f"Error: {error}")
+                path = Path(filename).expanduser().resolve()
+                load_document(path, path.read_text(encoding="utf8"))
+            except (OSError, UnicodeError, RuntimeError) as error:
+                feedback(f"Open failed: {error}")
 
     ensure_future(coroutine())
-
-
-def save_as_file():
-    async def coroutine():
-        global current_file
-        global isort_config
-        global black_config
-
-        save_dialog = TextInputDialog(
-            title="Save file",
-            label_text="Enter the path of a file:",
-            completer=PathCompleter(),
-        )
-
-        filename = await show_dialog_as_float(save_dialog)
-
-        if filename is not None:
-            current_file = Path(filename).resolve()
-            isort_config = isort.Config(settings_path=current_file.parent)
-            black_config_file = black.find_pyproject_toml((str(current_file),))
-            if black_config_file:
-                black_config = black.parse_pyproject_toml(black_config_file)
-            else:
-                black_config = {}
-            if not current_file.suffixes and not current_file.exists():
-                current_file = current_file.with_suffix(".py")
-            open_file_frame.title = current_file.name
-            save_file()
-
-    ensure_future(coroutine())
-
-
-def feedback(text):
-    immediate.buffer.text = text
-
-
-def black_format_code(contents: str) -> str:
-    """Formats the given import section using black."""
-    try:
-        immediate.buffer.text = ""
-        return black.format_file_contents(
-            contents,
-            fast=True,
-            mode=black.FileMode(
-                **{k: v for k, v in black_config.items() if k in BLACK_ALLOWED_MODE_KEYS}
-            ),
-        )
-    except black.NothingChanged:
-        return contents
-    except Exception as error:
-        immediate.buffer.text = str(error)
-        return contents
 
 
 def new(content=""):
-    """Creates a new file buffer."""
-    global current_file
-    global isort_config
-    global black_config
+    async def coroutine():
+        if await can_discard():
+            load_document(None, content)
 
-    current_file = None
-    isort_config = default_isort_config
-    black_config = default_black_config
-    code.buffer.text = content
-    open_file_frame.title = "Untitled"
-    feedback("")
+    ensure_future(coroutine())
 
 
 @kb.add("c-q")
 def exit(event=None):
-    """Triggers the request to close QPython cleanly."""
-    app.exit()
+    async def coroutine():
+        if await can_discard():
+            app.exit()
+
+    ensure_future(coroutine())
 
 
 @Condition
@@ -294,67 +275,159 @@ def is_code_focused() -> bool:
     return app.layout.has_focus(code)
 
 
-@kb.add("tab")
+@kb.add("tab", filter=is_code_focused)
 def indent(event):
-    event.app.current_buffer.insert_text("    ")
+    code.buffer.insert_text("    ")
 
 
 @kb.add("enter", filter=is_code_focused)
 def enter(event):
-    buffer = event.app.current_buffer
-    buffer.insert_text("\n")
-    if current_file and ".py" not in current_file.suffixes and ".pyi" not in current_file.suffixes:
+    if code.buffer.complete_state and code.buffer.complete_state.current_completion:
+        code.buffer.complete_state = None
         return
+    doc = code.document
+    line = doc.current_line_before_cursor
+    prefix = doc.text_before_cursor
+    # Only reformat completed lines. Splitting a line or adding a deliberate
+    # blank line should behave like ordinary editing.
+    if line.strip() and not doc.current_line_after_cursor:
+        formatted = format_code(prefix, on_enter=True, partial=bool(doc.text_after_cursor.strip()))
+        if formatted != prefix:
+            prefix = formatted.rstrip("\n")
+            line = prefix.rsplit("\n", 1)[-1]
 
-    old_cursor_position = buffer.cursor_position
-    if old_cursor_position == 0:
+    spaces = line[: len(line) - len(line.lstrip())]
+    if line.rstrip().endswith(":"):
+        spaces += "    "
+    prefix += "\n" + spaces
+    code.buffer.document = Document(prefix + doc.text_after_cursor, len(prefix))
+
+
+async def save(path=None):
+    global current_file, saved_text
+    try:
+        if path is None:
+            filename = await show_dialog_as_float(
+                TextInputDialog("Save as", "File path", PathCompleter(expanduser=True))
+            )
+            if not filename:
+                return
+            path = Path(filename).expanduser().resolve()
+            if not path.suffix and not path.exists():
+                path = path.with_suffix(".py")
+
+        if path.exists() and (
+            path != current_file or path.read_text(encoding="utf8") != saved_text
+        ):
+            if not await confirm(f"Overwrite {path.name} on disk?", "Overwrite"):
+                return
+
+        text = format_code(code.text, path)
+        path.write_text(text, encoding="utf8")
+    except (OSError, UnicodeError, RuntimeError) as error:
+        feedback(f"Save failed: {error}")
         return
+    current_file = path
+    saved_text = text
+    if text != code.text:
+        code.buffer.save_to_undo_stack()
+        code.text = text
+    feedback(f"Saved {path}")
 
-    end_position = buffer.text.rfind("\n", 0, old_cursor_position) + 1
-    code, rest = buffer.text[:end_position], buffer.text[end_position:]
-    if len(code) < 2 or (code[-1] == "\n" and code[-2] == "\n"):
-        return
 
-    formatted_code = format_code(code)
-    difference = len(formatted_code) - len(code)
-    buffer.text = formatted_code + rest
-    buffer.cursor_position = old_cursor_position + difference
+def save_as_file():
+    ensure_future(save())
 
 
 @kb.add("c-s")
 def save_file(event=None):
-    if not current_file:
-        save_as_file()
-        return
-
-    buffer = app.current_buffer
-    buffer.text = format_code(buffer.text)
-    current_file.write_text(buffer.text, encoding="utf8")
-    immediate.buffer.text = f"Successfully saved {current_file}"
+    ensure_future(save(current_file))
 
 
 async def _run_buffer(debug: bool = False):
-    buffer_filename = f"{current_file or 'buffer'}.qpython"
-    with open(buffer_filename, "w") as buffer_file:
-        user_code = app.current_buffer.text
-        if not user_code.endswith("\n"):
-            user_code += "\n"
-        with_qpython_injected = isort.code(user_code, add_imports=["import quickpython.extensions"])
-        buffer_file.write(isort_format_code(with_qpython_injected))
-        if debug:
-            buffer_file.write("breakpoint()")
-
     try:
-        clear()
-        os.environ["PYTHONBREAKPOINT"] = "ipdb.set_trace"
-        await app.run_system_command(f'{sys.executable} "{buffer_filename}"')
-    finally:
-        os.remove(buffer_filename)
+        async with in_terminal():
+            clear()
+            status = run_source(code.text, current_file, debug)
+            input(f"\nExit {status}  |  Enter to return to QuickPython ")
+        feedback(f"Program exited with status {status}")
+    except KeyboardInterrupt:
+        feedback("Program interrupted")
+    except (OSError, EOFError) as error:
+        feedback(f"Run failed: {error}")
 
 
 async def _view_buffer():
-    clear()
-    await app.run_system_command("echo ''")
+    async with in_terminal():
+        input("Enter to return to QuickPython ")
+
+
+@kb.add("f1")
+def help_shortcuts(event=None):
+    async def coroutine():
+        await show_dialog_as_float(ChoiceDialog("QuickPython shortcuts", HELP))
+
+    ensure_future(coroutine())
+
+
+def assistant_command(command, executable):
+    args = [executable]
+    model = os.getenv("QUICKPYTHON_QWEN_MODEL")
+    if command == "qwen" and model:
+        url = os.getenv("QUICKPYTHON_QWEN_URL", "http://127.0.0.1:11434/v1")
+        args.extend(
+            [
+                "--auth-type",
+                "openai",
+                "--openai-base-url",
+                url,
+                "--openai-api-key",
+                "local",
+                "--model",
+                model,
+            ]
+        )
+    return args
+
+
+async def launch_assistant():
+    directory = current_file.parent if current_file else Path.cwd()
+    note = "Unsaved edits stay in the editor." if dirty() else "Exit the CLI to return."
+    if os.getenv("QUICKPYTHON_QWEN_MODEL"):
+        note += f"\nQwen model: {os.environ['QUICKPYTHON_QWEN_MODEL']}"
+    choice = await show_dialog_as_float(
+        ChoiceDialog("Assistant", f"Open in {directory}\n{note}", [*ASSISTANTS, "Cancel"])
+    )
+    if choice not in ASSISTANTS:
+        return
+    command = ASSISTANTS[choice]
+    executable = shutil.which(command)
+    if not executable:
+        feedback(f"Install {choice} and put '{command}' on PATH, then retry F6.")
+        return
+    try:
+        async with in_terminal():
+            result = subprocess.run(assistant_command(command, executable), cwd=directory)
+        feedback(f"{choice} exited with status {result.returncode}")
+        if current_file:
+            updated = current_file.read_text(encoding="utf8")
+            if updated != saved_text:
+                if dirty():
+                    feedback("File changed on disk. Your edits are intact. Ctrl+O to reload.")
+                else:
+                    cursor = code.buffer.cursor_position
+                    load_document(current_file, updated)
+                    code.buffer.cursor_position = min(cursor, len(updated))
+                    feedback(f"Reloaded {current_file.name} after {choice}")
+    except KeyboardInterrupt:
+        feedback("Assistant interrupted")
+    except (OSError, UnicodeError) as error:
+        feedback(f"{choice}: {error}")
+
+
+@kb.add("f6")
+def assistant(event=None):
+    ensure_future(launch_assistant())
 
 
 @kb.add("c-r")
@@ -374,6 +447,29 @@ def view_buffer(event=None):
 @kb.add("c-z")
 def undo(event=None):
     code.buffer.undo()
+
+
+def clean_imports():
+    path = current_file or Path.cwd() / "untitled.py"
+    if path.suffix not in (".py", ".pyi"):
+        feedback("Remove Unused Imports is available for Python files.")
+        return
+    doc = code.document
+    try:
+        text = remove_unused_imports(doc.text, path)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        feedback(f"Could not remove unused imports: {error}")
+        return
+    if text == doc.text:
+        feedback("No unused imports removed.")
+        return
+
+    cursor = min(doc.cursor_position, len(text))
+    if text.endswith(doc.text_after_cursor):
+        cursor = len(text) - len(doc.text_after_cursor)
+    code.buffer.save_to_undo_stack()
+    code.buffer.document = Document(text, cursor)
+    feedback("Removed unused imports. Ctrl+Z to undo.")
 
 
 def cut():
@@ -405,8 +501,27 @@ def insert_time_and_date():
     code.buffer.insert_text(datetime.now().isoformat())
 
 
+def python_words():
+    names = set(re.findall(r"\b[a-zA-Z_]\w*\b", code.text))
+    names.update(keyword.kwlist)
+    names.update(name for name in vars(builtins) if not name.startswith("_"))
+    names.discard(code.document.get_word_before_cursor())
+    return sorted(names)
+
+
+@kb.add("c-space", filter=is_code_focused)
+def complete(event):
+    if code.buffer.complete_state:
+        code.buffer.complete_next()
+    else:
+        code.buffer.start_completion(select_first=False)
+
+
 search_toolbar = SearchToolbar()
 code = TextArea(
+    completer=WordCompleter(python_words),
+    complete_while_typing=False,
+    lexer=PygmentsLexer(PythonLexer),
     scrollbar=True,
     wrap_lines=False,
     focus_on_click=True,
@@ -442,7 +557,9 @@ class CodeFrame:
                 fill(width=1, height=1, char=Border.TOP_LEFT),
                 fill(char=Border.HORIZONTAL),
                 Label(
-                    lambda: Template(" {} ").format(self.title),
+                    lambda: Template(" {} ").format(
+                        self.title() if callable(self.title) else self.title
+                    ),
                     style="class:frame.label",
                     dont_extend_width=True,
                 ),
@@ -525,7 +642,9 @@ class ImmediateFrame:
                 # Notice: we use `Template` here, because `self.title` can be an
                 # `HTML` object for instance.
                 Label(
-                    lambda: Template(" {} ").format(self.title),
+                    lambda: Template(" {} ").format(
+                        self.title() if callable(self.title) else self.title
+                    ),
                     style="class:frame.label",
                     dont_extend_width=True,
                 ),
@@ -586,7 +705,7 @@ open_file_frame = CodeFrame(
             # content by repeating this character.
         ],
     ),
-    title="Untitled",
+    title=lambda: ("* " if dirty() else "") + (current_file.name if current_file else "Untitled"),
     style="class:code-frame",
 )
 
@@ -632,7 +751,7 @@ def replace_text():
 
 def about():
     async def coroutine():
-        await show_dialog_as_float(MessageDialog("About QuickPython", ABOUT_MESSAGE))
+        await show_dialog_as_float(ChoiceDialog("About QuickPython", ABOUT_MESSAGE))
 
     ensure_future(coroutine())
 
@@ -645,12 +764,10 @@ def add_function():
         if not function_name:
             return
 
-        code.buffer.insert_text(
-            f"""
+        code.buffer.insert_text(f"""
 def {function_name}():
     pass
-"""
-        )
+""")
         code.buffer.text = format_code(code.buffer.text)
 
     ensure_future(coroutine())
@@ -664,13 +781,11 @@ def add_class():
         if not class_name:
             return
 
-        code.buffer.insert_text(
-            f"""
+        code.buffer.insert_text(f"""
 class {class_name}:
     def __init__(self):
         pass
-"""
-        )
+""")
         code.buffer.text = format_code(code.buffer.text)
 
     ensure_future(coroutine())
@@ -684,19 +799,12 @@ def add_data_class():
         if not class_name:
             return
 
-        code.buffer.insert_text(
-            f'''
+        code.buffer.insert_text(f'''
 @dataclass
 class {class_name}:
     """Comment"""
-'''
-        )
-        code.buffer.text = isort.code(
-            code.buffer.text,
-            add_imports=["from dataclasses import dataclass"],
-            float_to_top=True,
-        )
-        code.buffer.text = format_code(code.buffer.text)
+''')
+        code.buffer.text = format_code(code.buffer.text, add_dataclass=True)
 
     ensure_future(coroutine())
 
@@ -709,12 +817,10 @@ def add_method():
         if not method_name:
             return
 
-        code.buffer.insert_text(
-            f"""
+        code.buffer.insert_text(f"""
     def {method_name}(self):
         pass
-"""
-        )
+""")
         code.buffer.text = format_code(code.buffer.text)
 
     ensure_future(coroutine())
@@ -728,13 +834,11 @@ def add_static_method():
         if not method_name:
             return
 
-        code.buffer.insert_text(
-            f"""
+        code.buffer.insert_text(f"""
     @staticmethod
     def {method_name}():
         pass
-"""
-        )
+""")
         code.buffer.text = format_code(code.buffer.text)
 
     ensure_future(coroutine())
@@ -748,13 +852,11 @@ def add_class_method():
         if not method_name:
             return
 
-        code.buffer.insert_text(
-            f"""
+        code.buffer.insert_text(f"""
     @classmethod
     def {method_name}(cls):
         pass
-"""
-        )
+""")
         code.buffer.text = format_code(code.buffer.text)
 
     ensure_future(coroutine())
@@ -773,12 +875,9 @@ def search_next(event=None):
 
 
 def example(game_name: str):
-    import inspect
-
-    from quickpython import examples
-
     def expand_example():
-        new(inspect.getsource(getattr(examples, game_name)))
+        path = Path(__file__).parent / "examples" / f"{game_name}.py"
+        new(path.read_text(encoding="utf8"))
 
     return expand_example
 
@@ -796,7 +895,7 @@ def built_in_functions():
 QLabel = partial(Label, dont_extend_width=True)
 SPACE = QLabel(" ")
 
-immediate = TextArea()
+immediate = TextArea(focusable=False)
 root_container = MenuContainer(
     body=HSplit(
         [
@@ -805,7 +904,7 @@ root_container = MenuContainer(
             ImmediateFrame(
                 immediate,
                 title="Immediate",
-                height=5,
+                height=3,
                 style="fg:#AAAAAA bold",
             ),
             VSplit(
@@ -814,7 +913,7 @@ root_container = MenuContainer(
                     SPACE,
                     QLabel("<F5=Run>"),
                     SPACE,
-                    QLabel("<CTRL+R=Run>"),
+                    QLabel("<F6=AI>  Ctrl+S Save  Ctrl+O Open  Esc Menu  Ctrl+Q Quit"),
                 ],
                 style="bg:#00AAAA fg:white bold",
                 height=1,
@@ -842,6 +941,7 @@ root_container = MenuContainer(
                 MenuItem("Paste", handler=paste),
                 MenuItem("Delete", handler=delete),
                 MenuItem("-", disabled=True),
+                MenuItem("Remove Unused Imports", handler=clean_imports),
                 MenuItem("Go To", handler=goto),
                 MenuItem("Select All", handler=select_all),
                 MenuItem("Add Time/Date", handler=insert_time_and_date),
@@ -873,6 +973,7 @@ root_container = MenuContainer(
                 MenuItem("Debug", handler=debug),
             ],
         ),
+        MenuItem(" AI ", children=[MenuItem("Assistant (F6)", handler=assistant)]),
         MenuItem(
             " Examples ",
             children=[
@@ -891,6 +992,7 @@ root_container = MenuContainer(
         MenuItem(
             " Help ",
             children=[
+                MenuItem("Shortcuts (F1)", handler=help_shortcuts),
                 MenuItem("About", handler=about),
                 MenuItem("Built-in Functions", handler=built_in_functions),
             ],
@@ -915,39 +1017,20 @@ app: Application = Application(
     mouse_support=True,
     style=style,
     enable_page_navigation_bindings=True,
-    color_depth=ColorDepth.DEPTH_8_BIT,
 )
 
 
 def start(argv=None):
-    global current_file
-    global isort_config
-    global black_config
-
     argv = sys.argv if argv is None else argv
-    if len(sys.argv) > 2:
+    if len(argv) > 2:
         sys.exit("Usage: qpython [filename]")
-    elif len(sys.argv) == 2:
-        current_file = Path(sys.argv[1]).resolve()
-        isort_config = isort.Config(settings_path=current_file.parent)
-        black_config_file = black.find_pyproject_toml((str(current_file),))
-        if black_config_file:
-            black_config = black.parse_pyproject_toml(black_config_file)
-        else:
-            black_config = {}
-
-        open_file_frame.title = current_file.name
-        if current_file.exists():
-            with current_file.open(encoding="utf8") as open_file:
-                code.buffer.text = open_file.read()
-    else:
-        message_dialog(
-            title="Welcome to",
-            text=ABOUT_MESSAGE,
-            style=style,
-        ).run()
-
-    app.layout.focus(code.buffer)
+    try:
+        path = Path(argv[1]).expanduser().resolve() if len(argv) == 2 else None
+        text = path.read_text(encoding="utf8") if path and path.exists() else ""
+        load_document(path, text)
+    except (OSError, UnicodeError, RuntimeError) as error:
+        sys.exit(f"Open failed: {error}")
+    app.ttimeoutlen = 0.1
     app.run()
 
 

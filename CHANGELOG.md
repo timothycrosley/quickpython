@@ -16,5 +16,10 @@ OR
 
 Changelog
 =========
-## 1.0.0 - TBD
-- Initial API stable release.
+## 0.2.0 - 2026-12-26
+
+- Start directly in the editor with syntax highlighting, smart indentation, Ctrl+Space completion and F1 help.
+- Format Python and sort imports with Ruff on Enter and save. Remove unused imports explicitly from the Edit menu.
+- Open Codex, Claude Code, Antigravity or Qwen Code with F6. Reload changed files while protecting unsaved edits.
+- Run unsaved code with F5 using temporary UTF-8 scripts. Update Windows startup and console clearing.
+- Require Python 3.9 or newer.

@@ -2,12 +2,11 @@
 _________________
 
 [![PyPI version](https://badge.fury.io/py/quickpython.svg)](http://badge.fury.io/py/quickpython)
-[![Test Status](https://github.com/timothycrosley/quickpython/workflows/Test/badge.svg?branch=develop)](https://github.com/timothycrosley/quickpython/actions?query=workflow%3ATest)
-[![Lint Status](https://github.com/timothycrosley/quickpython/workflows/Lint/badge.svg?branch=develop)](https://github.com/timothycrosley/quickpython/actions?query=workflow%3ALint)
+[![Test Status](https://github.com/timothycrosley/quickpython/workflows/Test/badge.svg?branch=main)](https://github.com/timothycrosley/quickpython/actions?query=workflow%3ATest)
+[![Lint Status](https://github.com/timothycrosley/quickpython/workflows/Lint/badge.svg?branch=main)](https://github.com/timothycrosley/quickpython/actions?query=workflow%3ALint)
 [![License](https://img.shields.io/github/license/mashape/apistatus.svg)](https://pypi.python.org/pypi/quickpython/)
 [![Downloads](https://pepy.tech/badge/quickpython)](https://pepy.tech/project/quickpython)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
-[![Imports: isort](https://img.shields.io/badge/%20imports-isort-%231674b1?style=flat&labelColor=ef8336)](https://timothycrosley.github.io/isort/)
+[![Ruff](https://img.shields.io/badge/formatter-Ruff-261230)](https://github.com/astral-sh/ruff)
 [![codecov](https://codecov.io/gh/timothycrosley/quickpython/branch/main/graph/badge.svg)](https://codecov.io/gh/timothycrosley/quickpython)
 [![Join the chat at https://gitter.im/timothycrosley/quickpython](https://badges.gitter.im/timothycrosley/quickpython.svg)](https://gitter.im/timothycrosley/quickpython?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge)
 _________________
@@ -29,22 +28,96 @@ Key features
 - Built-in help
 - Games!
 
-## Quick Start Instructions
+## Quick start
+
+Use Python 3.9 or newer in a virtual environment.
 
 ```bash
-pip install quickpython
+python -m pip install --upgrade quickpython
+qp hello.py
 ```
 
-then start with
+To run a local checkout, install it from the repository root instead.
 
 ```bash
-qpython
+python -m pip install -e .
+qp hello.py
 ```
 
-or
+The commands `qp`, `qpython` and `quickpython` all start the editor.
+Omit the filename for a scratch buffer. For a quick demo, press **Esc**, use the
+arrow keys to choose **Examples → Zig Zag**, and press **F5**. Stop it with
+**Ctrl+C**, press **Enter** to return, change the stars or the speed, and run again.
+
+| Shortcut | Action |
+| --- | --- |
+| F1 / Esc | Show shortcuts / browse menus |
+| Ctrl+O / Ctrl+S | Open / save a UTF-8 file |
+| Ctrl+Space | Suggest Python keywords, built-ins and names in this buffer. Choose with arrows and Enter. |
+| Ctrl+F / Ctrl+G | Find text / go to a line |
+| Ctrl+Z | Undo |
+| F5 or Ctrl+R | Run the current buffer with QuickPython's interpreter |
+| F6 | Choose a coding assistant |
+| Ctrl+Q | Quit |
+
+Press **Enter** at the end of a line to format Python and sort imports with
+Ruff. QuickPython adds four spaces after a colon and leaves incomplete code
+alone. When code follows the cursor, only formatting and import fixes run
+above it.
+
+At the end of the buffer and on **Ctrl+S**, QuickPython enables all Ruff
+rule groups and applies safe fixes before formatting, including formatting
+Python examples in docstrings. It keeps unused imports
+so you can use them later, and preserves trailing returns while typing.
+Use Ruff's `lint.unfixable` setting to exclude individual fixes.
+
+Choose **Edit → Remove Unused Imports** to run Ruff's unused import fix on the
+current buffer. Review the changes before saving or press **Ctrl+Z** to undo.
+For imports needed only for side effects, add `# noqa: F401` to keep them.
+
+An asterisk in the title marks unsaved changes. F5 runs a temporary copy, so it works before saving and
+leaves your file alone. Relative paths and sibling imports use the file's folder
+(or the launch folder for untitled buffers). The script's `__file__` points to
+the temporary copy.
+
+## Coding assistants
+
+Install and sign in to the CLI you want to use, and make sure its command is
+on your PATH. Save your script, press **F6**, select a tool with the arrow keys
+and press **Enter**. You can also use **AI → Assistant**.
+
+| Choice | Command |
+| --- | --- |
+| ChatGPT via Codex | `codex` |
+| Claude Code | `claude` |
+| Antigravity | `agy` |
+| Qwen Code | `qwen` |
+
+The CLI opens in the script's folder. Ask it about your file by name, then exit
+the CLI to resume editing. Each tool uses its own permissions and model settings.
+QuickPython sends no prompt or buffer automatically. The CLI can read or edit
+files according to its permissions. QuickPython reloads disk changes when the
+editor is clean. If you have unsaved edits, it keeps them and warns you before
+overwriting the changed file.
+
+### Local models with Qwen Code
+
+By default F6 starts `qwen` with your existing configuration. To select a local
+model for QuickPython, start your OpenAI-compatible local server and set
+`QUICKPYTHON_QWEN_MODEL` to a model ID it serves. For example, in Bash you can run
 
 ```bash
-quickpython
+QUICKPYTHON_QWEN_MODEL=my-model qp hello.py
 ```
 
-*Disclaimer*: This project is provided as-is, for fun, with no guarantee of long-term support or maintenance.
+In Windows Command Prompt use
+
+```bat
+set QUICKPYTHON_QWEN_MODEL=my-model
+qp hello.py
+```
+
+Replace `my-model` with your model ID. The default endpoint is
+`http://127.0.0.1:11434/v1`. Set `QUICKPYTHON_QWEN_URL` to use another local
+endpoint. This shortcut passes a dummy key of `local`. If your server requires a
+real key, configure it in Qwen Code and leave `QUICKPYTHON_QWEN_MODEL` unset.
