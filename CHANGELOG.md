@@ -16,6 +16,11 @@ OR
 
 Changelog
 =========
+## 0.2.2 - 2026-12-27
+
+- Copy and cut selected code to the system clipboard with Ctrl+C, Ctrl+X or the Edit menu. Keep an internal copy when the desktop clipboard is unavailable.
+- Extend selections across line breaks with Shift+Left and Shift+Right.
+
 ## 0.2.1 - 2026-12-26
 
 - Improve syntax highlighting contrast on the blue editor background, especially for imports, classes and decorators.

@@ -319,3 +319,52 @@ def test_syntax_contrast_on_blue_background():
                 attrs = cli.app.renderer.style.get_attrs_for_style_str(style)
                 ratio = (luminance(attrs.color) + 0.05) / (luminance(attrs.bgcolor) + 0.05)
                 assert ratio >= 4.5, (token, style, ratio)
+
+
+def test_copy_all_to_desktop(monkeypatch):
+    copied = []
+    monkeypatch.setattr(cli, "copy_to_desktop", lambda text: copied.append(text) or True)
+    source = "print('café')\n# hello\n"
+    cli.load_document(None, source)
+    cli.select_all()
+    cli.copy()
+    assert copied == [source]
+    assert cli.app.clipboard.get_data().text == source
+    assert cli.code.text == source
+    assert not cli.dirty()
+    assert "system clipboard" in cli.immediate.text
+
+
+def test_no_selection_preserves_clipboard(monkeypatch):
+    monkeypatch.setattr(cli, "copy_to_desktop", lambda text: pytest.fail("empty copy"))
+    cli.app.clipboard.set_text("preserved")
+    cli.copy()
+    cli.cut()
+    assert cli.app.clipboard.get_data().text == "preserved"
+
+
+def test_cut_selection_without_desktop_can_undo(monkeypatch):
+    monkeypatch.setattr(cli, "copy_to_desktop", lambda text: False)
+    cli.load_document(None, "first second")
+    cli.code.buffer.cursor_position = 5
+    cli.code.buffer.start_selection()
+    cli.code.buffer.cursor_position = 0
+    cli.cut()
+    assert cli.code.text == " second"
+    assert cli.app.clipboard.get_data().text == "first"
+    assert "QuickPython only" in cli.immediate.text
+    cli.undo()
+    assert cli.code.text == "first second"
+
+
+def test_shift_arrows_cross_line_boundaries():
+    cli.load_document(None, "abc\n")
+    cli.code.buffer.cursor_position = 4
+    left = SimpleNamespace(key_sequence=[SimpleNamespace(key="s-left")])
+    right = SimpleNamespace(key_sequence=[SimpleNamespace(key="s-right")])
+    cli.extend_selection(left)
+    cli.extend_selection(left)
+    assert cli.code.document.cut_selection()[1].text == "c\n"
+    cli.extend_selection(right)
+    cli.extend_selection(right)
+    assert cli.code.buffer.selection_state is None

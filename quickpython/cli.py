@@ -44,6 +44,7 @@ from prompt_toolkit.widgets.base import Border, Button, Label
 from pygments.lexers.python import PythonLexer
 
 from quickpython import __version__
+from quickpython.clipboard import copy_to_desktop
 from quickpython.formatting import format_python, remove_unused_imports
 from quickpython.runner import run_source
 
@@ -70,6 +71,8 @@ HELP = """Esc        Browse menus and examples
 Ctrl+O     Open a file
 Ctrl+S     Save (formats Python)
 Ctrl+F/G   Find / go to line
+Ctrl+A     Select all
+Ctrl+C/X   Copy / cut selection to the system clipboard
 Ctrl+Z     Undo
 Ctrl+Space Complete a name or keyword
 F5         Run the current text, even before saving
@@ -476,14 +479,51 @@ def clean_imports():
     feedback("Removed unused imports. Ctrl+Z to undo.")
 
 
-def cut():
-    data = code.buffer.cut_selection()
-    app.clipboard.set_data(data)
+@kb.add("s-left", filter=is_code_focused)
+@kb.add("s-right", filter=is_code_focused)
+def extend_selection(event):
+    # Prompt Toolkit's horizontal movement normally stops at line boundaries.
+    buffer = code.buffer
+    step = -1 if event.key_sequence[-1].key == "s-left" else 1
+    position = buffer.cursor_position + step
+    if not 0 <= position <= len(buffer.text):
+        return
+    if buffer.selection_state is None:
+        buffer.start_selection()
+    buffer.selection_state.enter_shift_mode()
+    buffer.cursor_position = position
+    if position == buffer.selection_state.original_cursor_position:
+        buffer.exit_selection()
 
 
-def copy():
-    data = code.buffer.copy_selection()
+def copy_selection(*, remove=False):
+    if not code.buffer.selection_state:
+        feedback("Select text first. Ctrl+A selects all.")
+        return
+    if remove:
+        code.buffer.save_to_undo_stack()
+        data = code.buffer.cut_selection()
+    else:
+        data = code.buffer.copy_selection()
+    if not data.text:
+        feedback("Select text first. Ctrl+A selects all.")
+        return
     app.clipboard.set_data(data)
+    action = "Cut" if remove else "Copied"
+    if copy_to_desktop(data.text):
+        feedback(f"{action} {len(data.text)} characters to the system clipboard.")
+    else:
+        feedback(f"{action} inside QuickPython only. System clipboard unavailable.")
+
+
+@kb.add("c-x", filter=is_code_focused, eager=True)
+def cut(event=None):
+    copy_selection(remove=True)
+
+
+@kb.add("c-c", filter=is_code_focused, eager=True)
+def copy(event=None):
+    copy_selection()
 
 
 def delete():
@@ -940,14 +980,14 @@ root_container = MenuContainer(
             " Edit ",
             children=[
                 MenuItem("Undo", handler=undo),
-                MenuItem("Cut", handler=cut),
-                MenuItem("Copy", handler=copy),
+                MenuItem("Cut (Ctrl+X)", handler=cut),
+                MenuItem("Copy (Ctrl+C)", handler=copy),
                 MenuItem("Paste", handler=paste),
                 MenuItem("Delete", handler=delete),
                 MenuItem("-", disabled=True),
                 MenuItem("Remove Unused Imports", handler=clean_imports),
                 MenuItem("Go To", handler=goto),
-                MenuItem("Select All", handler=select_all),
+                MenuItem("Select All (Ctrl+A)", handler=select_all),
                 MenuItem("Add Time/Date", handler=insert_time_and_date),
                 MenuItem("-", disabled=True),
                 MenuItem("New Function", handler=add_function),

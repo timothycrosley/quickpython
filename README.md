@@ -55,6 +55,8 @@ arrow keys to choose **Examples → Zig Zag**, and press **F5**. Stop it with
 | Ctrl+O / Ctrl+S | Open / save a UTF-8 file |
 | Ctrl+Space | Suggest Python keywords, built-ins and names in this buffer. Choose with arrows and Enter. |
 | Ctrl+F / Ctrl+G | Find text / go to a line |
+| Ctrl+A | Select all |
+| Ctrl+C / Ctrl+X | Copy / cut the selection to the system clipboard |
 | Ctrl+Z | Undo |
 | F5 or Ctrl+R | Run the current buffer with QuickPython's interpreter |
 | F6 | Choose a coding assistant |
@@ -79,6 +81,19 @@ An asterisk in the title marks unsaved changes. F5 runs a temporary copy, so it 
 leaves your file alone. Relative paths and sibling imports use the file's folder
 (or the launch folder for untitled buffers). The script's `__file__` points to
 the temporary copy.
+
+## Copy code into another app
+
+Drag to select text or use **Shift+Arrow**, then press **Ctrl+C** or choose
+**Edit → Copy**. For the whole file, press **Ctrl+A** followed by **Ctrl+C**.
+Paste in the destination app with its usual shortcut. QuickPython copies the
+source text without line numbers or editor borders.
+
+On Linux, install `wl-clipboard` for Wayland or `xclip` or `xsel` for X11.
+macOS uses `pbcopy` and Windows uses PowerShell. If the desktop clipboard is
+unavailable, the status message says so and **Edit → Paste** still works inside
+QuickPython. In many terminals you can also hold **Shift** while dragging to
+select terminal text, then use the terminal's Copy command.
 
 ## Coding assistants
 
